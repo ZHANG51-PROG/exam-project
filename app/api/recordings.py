@@ -5,17 +5,31 @@ import uuid
 from pathlib import Path
 
 import aiofiles
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app import models
 from app.config import settings
 from app.db import get_db
-from app.schemas import UploadResponse
+from app.schemas import (
+    RecordingDetail,
+    RecordingListItem,
+    RecordingListResponse,
+    SummaryResult,
+    UploadResponse,
+)
 from app.services.pipeline import task_queue
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/recordings", tags=["recordings"])
+
+
+def latest_task(recording: models.Recording) -> models.Task | None:
+    if not recording.tasks:
+        return None
+    return max(recording.tasks, key=lambda task: task.created_at)
 
 
 @router.post("", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
@@ -75,4 +89,76 @@ async def upload_recording(
     logger.info("recording uploaded recording_id=%s task_id=%s", recording_id, task_id)
     await task_queue.enqueue(task_id)
     return UploadResponse(recording_id=recording_id, task_id=task_id)
+
+
+@router.get("", response_model=RecordingListResponse)
+async def list_recordings(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> RecordingListResponse:
+    total = await db.scalar(select(func.count()).select_from(models.Recording))
+    result = await db.scalars(
+        select(models.Recording)
+        .options(selectinload(models.Recording.tasks))
+        .order_by(models.Recording.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    recordings = result.all()
+
+    items = []
+    for recording in recordings:
+        task = latest_task(recording)
+        items.append(
+            RecordingListItem(
+                id=recording.id,
+                file_name=recording.file_name,
+                file_size=recording.file_size,
+                extension=recording.extension,
+                created_at=recording.created_at,
+                latest_task_status=task.status if task else "pending",
+                latest_task_stage=task.stage if task else None,
+            )
+        )
+    return RecordingListResponse(
+        items=items,
+        total=total or 0,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/{recording_id}", response_model=RecordingDetail)
+async def get_recording(
+    recording_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> RecordingDetail:
+    recording = await db.scalar(
+        select(models.Recording)
+        .options(selectinload(models.Recording.tasks))
+        .where(models.Recording.id == recording_id)
+    )
+    if recording is None:
+        raise HTTPException(status_code=404, detail="recording not found")
+
+    task = latest_task(recording)
+    transcript = task.transcript if task else None
+    summary = (
+        SummaryResult.model_validate(task.summary_json)
+        if task and task.summary_json
+        else None
+    )
+    return RecordingDetail(
+        id=recording.id,
+        file_name=recording.file_name,
+        file_size=recording.file_size,
+        extension=recording.extension,
+        created_at=recording.created_at,
+        latest_task_status=task.status if task else "pending",
+        latest_task_stage=task.stage if task else None,
+        transcript=transcript,
+        summary=summary,
+    )
+
 

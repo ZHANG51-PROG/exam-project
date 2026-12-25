@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from app import models  # noqa: F401
 from app.api.recordings import router as recordings_router
+from app.api.tasks import router as tasks_router
 from app.config import settings
 from app.db import Base, engine
 from app.services.pipeline import task_queue
@@ -30,6 +31,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.include_router(recordings_router, prefix="/v1")
+app.include_router(tasks_router, prefix="/v1")
 
 
 @app.get("/health")
