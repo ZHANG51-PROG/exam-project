@@ -6,6 +6,7 @@ import random
 
 from app.db import AsyncSessionLocal
 from app.models import Task, utcnow
+from app.services.llm import summarize_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -59,12 +60,41 @@ async def process_task(task_id: str) -> None:
             logger.info("transcription failed task_id=%s", task_id)
             return
 
-        task.transcript = random.choice(TRANSCRIPTS)
+        transcript = random.choice(TRANSCRIPTS)
+        task.transcript = transcript
         task.status = "summarizing"
         task.stage = "summarizing"
         task.updated_at = utcnow()
         await session.commit()
         logger.info("transcription completed task_id=%s", task_id)
+
+    try:
+        summary = await summarize_transcript(transcript)
+    except Exception as exc:
+        async with AsyncSessionLocal() as session:
+            task = await session.get(Task, task_id)
+            if task is None:
+                return
+            task.status = "failed"
+            task.stage = None
+            task.error_message = f"summarization failed: {exc}"[:512]
+            task.finished_at = utcnow()
+            task.updated_at = utcnow()
+            await session.commit()
+        logger.warning("summarization failed task_id=%s error=%s", task_id, exc)
+        return
+
+    async with AsyncSessionLocal() as session:
+        task = await session.get(Task, task_id)
+        if task is None:
+            return
+        task.summary_json = summary.model_dump()
+        task.status = "done"
+        task.stage = None
+        task.finished_at = utcnow()
+        task.updated_at = utcnow()
+        await session.commit()
+    logger.info("task completed task_id=%s", task_id)
 
 
 class TaskQueue:

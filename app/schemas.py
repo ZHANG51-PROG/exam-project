@@ -11,6 +11,12 @@ class UploadResponse(BaseModel):
     status: Literal["pending"] = "pending"
 
 
+class SummaryResult(BaseModel):
+    summary: str
+    key_points: list[str]
+    todos: list[str]
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str
