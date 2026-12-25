@@ -12,6 +12,7 @@ from app import models
 from app.config import settings
 from app.db import get_db
 from app.schemas import UploadResponse
+from app.services.pipeline import task_queue
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/recordings", tags=["recordings"])
@@ -72,5 +73,6 @@ async def upload_recording(
         raise
 
     logger.info("recording uploaded recording_id=%s task_id=%s", recording_id, task_id)
+    await task_queue.enqueue(task_id)
     return UploadResponse(recording_id=recording_id, task_id=task_id)
 
