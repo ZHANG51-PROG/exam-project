@@ -6,6 +6,7 @@ from pathlib import Path
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -160,5 +161,24 @@ async def get_recording(
         transcript=transcript,
         summary=summary,
     )
+
+
+@router.delete("/{recording_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_recording(
+    recording_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    recording = await db.get(models.Recording, recording_id)
+    if recording is None:
+        raise HTTPException(status_code=404, detail="recording not found")
+
+    file_path = recording.file_path
+    await db.execute(
+        sa_delete(models.Recording).where(models.Recording.id == recording_id)
+    )
+    await db.commit()
+    Path(file_path).unlink(missing_ok=True)
+    logger.info("recording deleted recording_id=%s", recording_id)
+
 
 
