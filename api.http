@@ -1,0 +1,34 @@
+@baseUrl = http://127.0.0.1:8000
+
+### 健康检查
+GET {{baseUrl}}/health
+
+### 上传录音（需要本目录存在 test.wav）
+POST {{baseUrl}}/v1/recordings
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="file"; filename="test.wav"
+Content-Type: audio/wav
+
+< ./test.wav
+--boundary--
+
+### 查询任务状态
+GET {{baseUrl}}/v1/tasks/{task_id}
+
+### 录音分页列表
+GET {{baseUrl}}/v1/recordings?page=1&page_size=10
+
+### 录音详情
+GET {{baseUrl}}/v1/recordings/{recording_id}
+
+### 流式摘要
+GET {{baseUrl}}/v1/recordings/{recording_id}/summary/stream
+
+### 失败任务重试
+POST {{baseUrl}}/v1/tasks/{task_id}/retry
+
+### 删除录音
+DELETE {{baseUrl}}/v1/recordings/{recording_id}
+
