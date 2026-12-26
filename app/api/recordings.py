@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from pathlib import Path
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +23,7 @@ from app.schemas import (
     SummaryResult,
     UploadResponse,
 )
+from app.services.llm import stream_summarize
 from app.services.pipeline import task_queue
 
 logger = logging.getLogger(__name__)
@@ -160,6 +163,50 @@ async def get_recording(
         latest_task_stage=task.stage if task else None,
         transcript=transcript,
         summary=summary,
+    )
+
+
+@router.get("/{recording_id}/summary/stream")
+async def stream_recording_summary(
+    recording_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    recording = await db.scalar(
+        select(models.Recording)
+        .options(selectinload(models.Recording.tasks))
+        .where(models.Recording.id == recording_id)
+    )
+    if recording is None:
+        raise HTTPException(status_code=404, detail="recording not found")
+
+    task = latest_task(recording)
+    if task is None or not task.transcript:
+        raise HTTPException(status_code=409, detail="transcript is not ready")
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    }
+
+    async def stored_summary():
+        event = {"type": "done", "summary": task.summary_json}
+        yield f"event: done\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    if task.summary_json:
+        return StreamingResponse(
+            stored_summary(), media_type="text/event-stream", headers=headers
+        )
+
+    async def generate():
+        try:
+            async for event in stream_summarize(task.transcript):
+                yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            error = {"error": str(exc)}
+            yield f"event: error\ndata: {json.dumps(error, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        generate(), media_type="text/event-stream", headers=headers
     )
 
 
