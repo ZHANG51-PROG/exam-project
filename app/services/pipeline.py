@@ -19,23 +19,67 @@ TRANSCRIPTS = [
 TRANSCRIPTION_FAILURE_RATE = 0.2
 MIN_TRANSCRIPTION_SECONDS = 5.0
 MAX_TRANSCRIPTION_SECONDS = 15.0
+MAX_AUTO_RETRIES = 3
+RETRY_BACKOFF_BASE_SECONDS = 2.0
 
 
 async def process_task(task_id: str) -> None:
+    while True:
+        error = await _run_once(task_id)
+        if error is None:
+            return
+
+        async with AsyncSessionLocal() as session:
+            task = await session.get(Task, task_id)
+            if task is None:
+                logger.warning("task disappeared task_id=%s", task_id)
+                return
+
+            task.updated_at = utcnow()
+            if task.auto_retry_count >= MAX_AUTO_RETRIES:
+                task.status = "failed"
+                task.stage = None
+                task.error_message = error[:512]
+                task.finished_at = utcnow()
+                await session.commit()
+                logger.warning(
+                    "task failed after max retries task_id=%s retries=%s",
+                    task_id,
+                    task.auto_retry_count,
+                )
+                return
+
+            task.auto_retry_count += 1
+            task.status = "pending"
+            task.stage = None
+            task.error_message = None
+            await session.commit()
+
+        delay = RETRY_BACKOFF_BASE_SECONDS * (2 ** (task.auto_retry_count - 1))
+        logger.info(
+            "scheduling auto retry task_id=%s attempt=%s delay=%.1fs",
+            task_id,
+            task.auto_retry_count,
+            delay,
+        )
+        await asyncio.sleep(delay)
+
+
+async def _run_once(task_id: str) -> str | None:
     async with AsyncSessionLocal() as session:
         task = await session.get(Task, task_id)
         if task is None:
             logger.warning("task not found task_id=%s", task_id)
-            return
+            return None
         if task.status != "pending":
             logger.info(
                 "skip non-pending task task_id=%s status=%s", task_id, task.status
             )
-            return
+            return None
 
         task.status = "transcribing"
         task.stage = "transcribing"
-        task.started_at = utcnow()
+        task.started_at = task.started_at or utcnow()
         task.updated_at = utcnow()
         await session.commit()
         logger.info("transcription started task_id=%s", task_id)
@@ -48,17 +92,13 @@ async def process_task(task_id: str) -> None:
         task = await session.get(Task, task_id)
         if task is None:
             logger.warning("task disappeared task_id=%s", task_id)
-            return
+            return None
 
         if random.random() < TRANSCRIPTION_FAILURE_RATE:
-            task.status = "failed"
-            task.stage = None
-            task.error_message = "mock transcription failed"
-            task.finished_at = utcnow()
             task.updated_at = utcnow()
             await session.commit()
             logger.info("transcription failed task_id=%s", task_id)
-            return
+            return "mock transcription failed"
 
         transcript = random.choice(TRANSCRIPTS)
         task.transcript = transcript
@@ -71,23 +111,13 @@ async def process_task(task_id: str) -> None:
     try:
         summary = await summarize_transcript(transcript)
     except Exception as exc:
-        async with AsyncSessionLocal() as session:
-            task = await session.get(Task, task_id)
-            if task is None:
-                return
-            task.status = "failed"
-            task.stage = None
-            task.error_message = f"summarization failed: {exc}"[:512]
-            task.finished_at = utcnow()
-            task.updated_at = utcnow()
-            await session.commit()
         logger.warning("summarization failed task_id=%s error=%s", task_id, exc)
-        return
+        return f"summarization failed: {exc}"[:512]
 
     async with AsyncSessionLocal() as session:
         task = await session.get(Task, task_id)
         if task is None:
-            return
+            return None
         task.summary_json = summary.model_dump()
         task.status = "done"
         task.stage = None
@@ -95,6 +125,7 @@ async def process_task(task_id: str) -> None:
         task.updated_at = utcnow()
         await session.commit()
     logger.info("task completed task_id=%s", task_id)
+    return None
 
 
 class TaskQueue:

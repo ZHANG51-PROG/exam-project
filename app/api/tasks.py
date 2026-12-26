@@ -41,6 +41,7 @@ async def retry_task(
     task.error_message = None
     task.finished_at = None
     task.retry_count += 1
+    task.auto_retry_count = 0
     task.updated_at = models.utcnow()
     await db.commit()
     await task_queue.enqueue(task_id)

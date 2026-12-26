@@ -27,6 +27,7 @@ class TaskOut(BaseModel):
     stage: str | None
     error_message: str | None
     retry_count: int
+    auto_retry_count: int
     created_at: datetime
     updated_at: datetime
     started_at: datetime | None
