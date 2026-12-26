@@ -162,3 +162,9 @@ CREATE DATABASE IF NOT EXISTS exam_project_test CHARACTER SET utf8mb4 COLLATE ut
 .venv\Scripts\python -m pytest -q
 ```
 
+Windows 下也可以直接运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run_tests.ps1
+```
+
